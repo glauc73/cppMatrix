@@ -2,6 +2,7 @@
 #define CMATRIX_HPP
 
 #include <cstddef>
+#include <initializer_list>
 #include <iostream> 
 #include <iomanip>      
 #include <type_traits>
@@ -29,6 +30,13 @@ typedef enum {
     CMATRIX_INDEX_OUT_OF_RANGE,   // índice de linha ou coluna fora do intervalo válido
 } cmatrix_error;
 #endif
+
+typedef enum{
+    PAD_NONE = -1,
+    PAD_ZERO,
+    PAD_REPLICATE,
+    PAD_REFLECT
+}cmatrix_pad;
 
 static inline const char* cmatrix_strerror(cmatrix_error e){
     switch(e){
@@ -88,7 +96,6 @@ private:
             data[r1*cols_ + j] += (T)(double)(data[r2*cols_ + j] * k);
     }
 
-    //multiplica uma linha por um escalar
     void mul_row(size_t row, T k){
         for(size_t j = 0; j < cols_; j++)
             data[row*cols_ + j] *= k;
@@ -100,12 +107,36 @@ public:
 
     Matrix(size_t r, size_t c){ alloc(r, c); }
 
+    Matrix(std::initializer_list< std::initializer_list<T> > list){
+        size_t m = list.size();
+        size_t n = m ? list.begin()->size() : 0;
+        alloc(m, n);
+
+        if(!data) return;
+        size_t i = 0;
+        for(auto line : list){
+            if(line.size() != n){
+                *this = fail(CMATRIX_DIMENSION_MISMATCH, "construtor: ");
+                return;
+            }
+            size_t j = 0;
+            for(auto v : line) data[i*n + j++] = v;
+            i++;
+        }
+    }
+
+    Matrix(std::initializer_list<T> list){
+        alloc(list.size(), 1);
+        if(!data) return;
+        size_t k = 0;
+        for(auto v : list) data[k++] = v;
+    }
+
     Matrix(size_t m, size_t n, const T* mat){
         alloc(m, n);
         if(data && mat) memcpy(data, mat, n*m*sizeof(T));
     }
 
-    // equivalente ao copy_
     Matrix(const Matrix& B){
         alloc(B.rows_, B.cols_);
         if(data) memcpy(data, B.data, B.rows_ * B.cols_ * sizeof(T));
@@ -147,7 +178,6 @@ public:
     T* operator[](size_t i){ was_modified = 1; return data + i*cols_; }
     const T* operator[](size_t i) const { return data + i*cols_; }
 
-    // ------------------------------------------------------------ fabricas
     static Matrix identity(size_t n){
         Matrix I(n, n);
         for(size_t i = 0; i < I.rows_; i++){
@@ -185,7 +215,6 @@ public:
         return TMP;
     }
 
-    //concatena duas matrizes de mesmo numero de linhas horizontalmente
     static Matrix hstack(const Matrix& A, const Matrix& B){
         if(A.rows_ != B.rows_) return fail(CMATRIX_DIMENSION_MISMATCH, "hstack");
 
@@ -223,7 +252,7 @@ public:
     Matrix operator+(const Matrix& B) const {
         if(rows_ != B.rows_ || cols_ != B.cols_) return fail(CMATRIX_DIMENSION_MISMATCH, "operator+");
         Matrix R(rows_, cols_);
-        //soma elemento a elemento
+   
         size_t n = rows_ * cols_;
         for(size_t k = 0; k < n; k++)
             R.data[k] = data[k] + B.data[k];
@@ -256,20 +285,21 @@ public:
     Matrix operator*(const Matrix& B) const {
         if(cols_ != B.rows_) return fail(CMATRIX_DIMENSION_MISMATCH, "operator*");
 
-        Matrix TMP(rows_, B.cols_);
-        if(TMP.err) return TMP;
+        Matrix C(rows_, B.cols_);
+        if(C.err) return C;
 
         //aplica o algoritmo de multiplicação de matrizes;
-        for(size_t i = 0; i < TMP.rows_; i++){
+        #pragma omp parallel for
+        for(size_t i = 0; i < C.rows_; i++){
             for(size_t k = 0; k < cols_; k++){
                 T aik = data[i*cols_ + k];
-                for(size_t j = 0; j < TMP.cols_; j++){
-                    TMP.data[i*TMP.cols_ + j] += aik * B.data[k*B.cols_ + j];
+                for(size_t j = 0; j < C.cols_; j++){
+                    C.data[i*C.cols_ + j] += aik * B.data[k*B.cols_ + j];
                 }
             }
         }
-        TMP.was_modified = 1;
-        return TMP;
+        C.was_modified = 1;
+        return C;
     }
 
     // scale
@@ -395,8 +425,6 @@ public:
         return CMATRIX_OK;
     }
 
-    // inteiros: valores em [min, max]
-    // ponto flutuante: valores reais em [min, max], ou inteiros se only_int
     cmatrix_error fill_rand(T min, T max, int only_int = 0){
         if(min > max){
             T t = min; min = max; max = t;
@@ -476,7 +504,6 @@ public:
         return CMATRIX_OK;
     }
 
-    //aplica a função func com parametros params a cada elemento
     cmatrix_error apply(T (*func)(T, void*), void* params){
         if(!func) return CMATRIX_NULL_POINTER;
 
@@ -530,7 +557,6 @@ public:
         return slice(row, row, 0, cols_ - 1);
     }
 
-    //exponenciação rapida iterativa em O(n³logn)
     Matrix pow(unsigned n) const {
         if(cols_ != rows_) return fail(CMATRIX_NOT_SQUARE, "pow");
         if(n == 0) return identity(rows_);
@@ -704,8 +730,7 @@ public:
 
         for(size_t i = 0; i < rows_; i++){
             for(size_t j = 0; j < cols_; j++){
-                T esperado = (i == j) ? (T)1 : (T)0;
-                if(!equal(TMP.data[i*TMP.cols_ + j], esperado)){
+                if(!equal(TMP.data[i*TMP.cols_ + j], (i == j))){
                     return fail(CMATRIX_SINGULAR_MATRIX, "inv");
                 }
             }
@@ -730,6 +755,97 @@ public:
         }
         return dot;
     }
+
+    double tr() const {
+        if(this->cols_ != this->rows_) return NAN;
+        double tr = 0;
+        int n = this->cols();
+        for(int i = 0; i < n; i++)
+            tr += this(i, i);
+        return tr;
+    }
+
+    double norm() const {
+        double dt = this->dot(this);
+        return isnan(dt) ? NAN : sqrt(dt);
+    } 
+
+    Matrix pad(size_t prow, size_t pcol, cmatrix_pad mode = PAD_ZERO) const {
+        int m = this->rows_, n = this->cols_;
+        Matrix padJl(m, pcol), padJr(m, pcol);
+        Matrix padIt(prow, n + 2*pcol), padIb(prow, n + 2*pcol); 
+        if(mode == 0){
+            Matrix M = padJl | *this | padJr;
+            M = vstack(vstack(padIt, M), padIb);
+            return M;
+        }
+
+        Matrix M = *this;
+        for(int j = 0; j < pcol; j++){
+            int src_r = mode == 1 ? M.cols() - 1 : M.cols() - j - 1;
+            int src_l = mode == 1 ? 0 : j; 
+            padJl.setCol(M.getCol(src_l), pcol - j - 1);
+            padJr.setCol(M.getCol(src_r), j);
+        }
+        M = padJl | M | padJr;
+
+        for(int i = 0; i < prow; i++){
+            int src_b = mode == 1 ? M.rows() - 1 : M.rows() - i - 1;
+            int src_t = mode == 1 ? 0 : i; 
+            padIt.setRow(M.getRow(src_t), prow - i - 1);
+            padIb.setRow(M.getRow(src_b), i);
+        }
+        M = vstack(vstack(padIt, M), padIb);
+        return M;
+    }
+
+    Matrix conv(const Matrix &K, cmatrix_pad padding = PAD_NONE) const {
+        if(K.rows_ % 2 == 0 || K.cols_ % 2 == 0 || K.rows_ > this->rows_ || K.cols_ > this->cols_)
+            return fail(CMATRIX_DIMENSION_MISMATCH, "conv");
+        int ri = K.rows_/2, rj = K.cols_/2;
+
+        Matrix M = padding == -1 ? *this : pad(ri, rj, padding); 
+        int m = M.rows(), n = M.cols();
+        Matrix Cov(m - 2*ri, n - 2*rj);           
+
+        for(int i = ri; i < m - ri; i++){
+            for(int j = rj; j < n - rj; j++){
+                double dot = 0;
+                for(int ki = -ri; ki <= ri; ki++){
+                    for(int kj = -rj; kj <= rj; kj++){
+                        dot += M(i + ki, j + kj) * K(ri - ki, rj - kj); //usa '-' porque na covolução inverte o vetor 
+                    }
+                }
+                Cov(i - ri, j - rj) = dot;
+            }
+        }
+        return Cov;
+    }
+
+    Matrix corr(const Matrix &K, cmatrix_pad padding = PAD_NONE) const {
+        if(K.rows_ % 2 == 0 || K.cols_ % 2 == 0 || K.rows_ > this->rows_ || K.cols_ > this->cols_)
+            return fail(CMATRIX_DIMENSION_MISMATCH, "conv");
+        int ri = K.rows_/2, rj = K.cols_/2;
+
+        Matrix M = padding == -1 ? *this : pad(ri, rj, padding); 
+        int m = M.rows(), n = M.cols();
+        Matrix Cov(m - 2*ri, n - 2*rj);           
+
+        for(int i = ri; i < m - ri; i++){
+            for(int j = rj; j < n - rj; j++){
+                double dot = 0;
+                for(int ki = -ri; ki <= ri; ki++){
+                    for(int kj = -rj; kj <= rj; kj++){
+                        dot += M(i + ki, j + kj) * K(ri - ki, rj - kj); //usa '-' porque na covolução inverte o vetor 
+                    }
+                }
+                Cov(i - ri, j - rj) = dot;
+            }
+        }
+        return Cov;
+    }
+
+
 };
 
 #endif // CMATRIX_HPP
