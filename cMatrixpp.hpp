@@ -116,7 +116,7 @@ public:
         size_t i = 0;
         for(auto line : list){
             if(line.size() != n){
-                *this = fail(CMATRIX_DIMENSION_MISMATCH, "construtor: ");
+                *this = fail(CMATRIX_DIMENSION_MISMATCH, "construtor");
                 return;
             }
             size_t j = 0;
@@ -503,17 +503,15 @@ public:
         was_modified = 1;
         return CMATRIX_OK;
     }
-
-    cmatrix_error apply(T (*func)(T, void*), void* params){
-        if(!func) return CMATRIX_NULL_POINTER;
-
+    
+    template<typename F>
+    Matrix apply(F func) const{
         size_t quant = rows_ * cols_;
-        T* ptr = data;
+        Matrix tmp = *this;
         for(size_t i = 0; i < quant; i++){
-            ptr[i] = func(ptr[i], params);
+            tmp(i) = (T)func(tmp(i));
         }
-        was_modified = 1;
-        return CMATRIX_OK;
+        return tmp;
     }
 
     Matrix transp() const {
@@ -761,33 +759,35 @@ public:
         double tr = 0;
         int n = this->cols();
         for(int i = 0; i < n; i++)
-            tr += this(i, i);
+            tr += (*this)(i, i);
         return tr;
     }
 
     double norm() const {
-        double dt = this->dot(this);
+        double dt = this->dot(*this);
         return isnan(dt) ? NAN : sqrt(dt);
     } 
-
+    
     Matrix pad(size_t prow, size_t pcol, cmatrix_pad mode = PAD_ZERO) const {
-        int m = this->rows_, n = this->cols_;
+        if(mode == PAD_REFLECT && (prow > rows_ || pcol > cols_))
+            return fail(CMATRIX_DIMENSION_MISMATCH, "pad"); int m = this->rows_, n = this->cols_;
+       
         Matrix padJl(m, pcol), padJr(m, pcol);
         Matrix padIt(prow, n + 2*pcol), padIb(prow, n + 2*pcol); 
+        Matrix M = *this;
         if(mode == 0){
-            Matrix M = padJl | *this | padJr;
-            M = vstack(vstack(padIt, M), padIb);
+            if(pcol > 0) M = padJl | *this | padJr;
+            if(prow > 0) M = vstack(vstack(padIt, M), padIb);
             return M;
         }
 
-        Matrix M = *this;
         for(int j = 0; j < pcol; j++){
             int src_r = mode == 1 ? M.cols() - 1 : M.cols() - j - 1;
             int src_l = mode == 1 ? 0 : j; 
             padJl.setCol(M.getCol(src_l), pcol - j - 1);
             padJr.setCol(M.getCol(src_r), j);
         }
-        M = padJl | M | padJr;
+        if(pcol > 0) M = padJl | M | padJr;
 
         for(int i = 0; i < prow; i++){
             int src_b = mode == 1 ? M.rows() - 1 : M.rows() - i - 1;
@@ -795,7 +795,7 @@ public:
             padIt.setRow(M.getRow(src_t), prow - i - 1);
             padIb.setRow(M.getRow(src_b), i);
         }
-        M = vstack(vstack(padIt, M), padIb);
+        if(prow > 0) M = vstack(vstack(padIt, M), padIb);
         return M;
     }
 
@@ -836,7 +836,7 @@ public:
                 double dot = 0;
                 for(int ki = -ri; ki <= ri; ki++){
                     for(int kj = -rj; kj <= rj; kj++){
-                        dot += M(i + ki, j + kj) * K(ri - ki, rj - kj); //usa '-' porque na covolução inverte o vetor 
+                        dot += M(i + ki, j + kj) * K(ri + ki, rj + kj);
                     }
                 }
                 Cov(i - ri, j - rj) = dot;
@@ -844,8 +844,10 @@ public:
         }
         return Cov;
     }
-
+    
 
 };
+
+typedef Matrix<double> cMatrix; 
 
 #endif // CMATRIX_HPP
